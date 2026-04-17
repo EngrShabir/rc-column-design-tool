@@ -24,37 +24,61 @@ def rebar_area(bar_size: str) -> float:
 def rect_rebar_layers(b_mm: float, h_mm: float,
                       n_bars: int, bar_area_mm2: float,
                       cover_mm: float = 40.0,
-                      tie_mm: float = 10.0,
-                      n_layers: int = 2) -> list:
+                      tie_mm: float = 10.0) -> list:
     """
     Build rebar layer list for a rectangular column.
 
+    Bars are distributed around the perimeter proportionally to face length
+    (minimum 2 per face), which matches standard ACI column detailing practice.
+    For bending about the x-axis (depth = h_mm), bars are grouped by depth:
+      - Compression face (d_first): bars along the b-face at top
+      - Side-face bars (intermediate depths): bars along the h-faces
+      - Tension face (d_last): bars along the b-face at bottom
+
     Returns list of (di_mm, Asi_mm2) tuples where:
-      di_mm  = distance from compression face to bar layer
-      Asi_mm2 = total steel area in that layer
-
-    Assumes equal steel on each face (ACI design convention).
-    Bars split into n_layers layers; compression and tension faces dominant.
+      di_mm   = distance from compression face to bar layer centroid (mm)
+      Asi_mm2 = total steel area in that layer (mm²)
     """
-    db_half = math.sqrt(bar_area_mm2 / math.pi) * 0.5   # approx bar radius (mm)
-    d_first = cover_mm + tie_mm + db_half  # depth to first layer from comp. face
-    d_last  = h_mm - d_first               # depth to last layer
+    db_half = math.sqrt(bar_area_mm2 / math.pi) * 0.5   # bar radius (mm)
+    d_first = cover_mm + tie_mm + db_half                # depth to comp-face bars
+    d_last  = h_mm - d_first                             # depth to tens-face bars
 
-    bars_per_layer = max(1, round(n_bars / n_layers))
-    area_per_layer = bars_per_layer * bar_area_mm2
+    # ── Perimeter bar distribution ────────────────────────────────────────────
+    # Top/bottom faces run along b; side faces run along h.
+    # Bars proportional to face length, minimum 2 per face (ACI corner-bar rule).
+    perimeter   = 2.0 * (b_mm + h_mm)
+    n_top       = max(2, round(n_bars * b_mm / perimeter))
+    n_bottom    = n_top   # symmetric reinforcement
 
-    if n_layers <= 2:
-        layers = [
-            (d_first, area_per_layer),
-            (d_last,  area_per_layer),
-        ]
-    else:
-        # Evenly spaced intermediate layers
-        layers = []
-        spacing = (d_last - d_first) / (n_layers - 1)
-        for i in range(n_layers):
+    n_side_total = n_bars - n_top - n_bottom
+    if n_side_total < 0:
+        # Rounding pushed top/bottom too high — pull back
+        n_top        = n_bars // 2
+        n_bottom     = n_bars - n_top
+        n_side_total = 0
+    n_side_each = n_side_total // 2   # bars per side face (excl. corners)
+
+    # Correct for any remaining rounding discrepancy (odd n_side_total)
+    diff = n_bars - (n_top + n_bottom + 2 * n_side_each)
+    if diff > 0:
+        n_top    += (diff + 1) // 2
+        n_bottom += diff // 2
+
+    # ── Assemble layers ───────────────────────────────────────────────────────
+    layers = []
+
+    # Compression face
+    layers.append((d_first, n_top * bar_area_mm2))
+
+    # Side bars — one bar each side (pair) at each intermediate depth
+    if n_side_each > 0:
+        spacing = (d_last - d_first) / (n_side_each + 1)
+        for i in range(1, n_side_each + 1):
             d_i = d_first + i * spacing
-            layers.append((d_i, area_per_layer))
+            layers.append((d_i, 2.0 * bar_area_mm2))   # left + right side bar
+
+    # Tension face
+    layers.append((d_last, n_bottom * bar_area_mm2))
 
     return layers
 

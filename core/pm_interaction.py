@@ -92,7 +92,7 @@ def pm_diagram_rect(fc_mpa: float, fy_mpa: float,
         Mn_nom = abs(Cc * arm_Cc + Mn_s)
 
         phi   = phi_factor(c, dt, spiral)
-        phiPn_list.append(phi * Pn_nom)
+        phiPn_list.append(min(phi * Pn_nom, phiPn_max))
         phiMn_list.append(phi * Mn_nom)
 
     # ── Pure tension point ────────────────────────────────────────────────────
@@ -191,7 +191,7 @@ def pm_diagram_circ(fc_mpa: float, fy_mpa: float,
         Mn_nom = abs(Cc_force * arm_Cc + Mn_s)
 
         phi = phi_factor(c, dt, spiral)
-        phiPn_list.append(phi * Pn_nom)
+        phiPn_list.append(min(phi * Pn_nom, phiPn_max))
         phiMn_list.append(phi * Mn_nom)
 
     # Pure tension

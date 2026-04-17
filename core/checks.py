@@ -182,19 +182,33 @@ def check_biaxial(Pu_kN: float, Mux_kNm: float, Muy_kNm: float,
 
 
 def _capacity_at_Pu(Pu_kN: float, diagram: dict) -> float:
-    """Interpolate φMn at a given Pu from the interaction diagram."""
+    """
+    Interpolate φMn at a given Pu from the interaction diagram.
+
+    Special case — plateau region (ACI §22.4.2.1 cap):
+    Near pure compression, multiple consecutive points share the same φPn_max.
+    The correct capacity at that axial level is the MAXIMUM moment within the
+    plateau (i.e., the moment at the transition point where the cap ends and
+    the actual curve begins), not an arbitrary midpoint interpolation.
+    """
     pP = np.array(diagram["phiPn_kN"])
     pM = np.array(diagram["phiMn_kNm"])
 
-    # Find two bracketing points
     for i in range(len(pP) - 1):
         if (pP[i] >= Pu_kN >= pP[i + 1]) or (pP[i] <= Pu_kN <= pP[i + 1]):
             dP = pP[i + 1] - pP[i]
-            t  = (Pu_kN - pP[i]) / dP if abs(dP) > 1e-6 else 0.5
-            t  = max(0.0, min(1.0, t))
+            if abs(dP) < 1e-6:
+                # Plateau: multiple points at the same capped φPn.
+                # Return the maximum φMn among all points at this axial level —
+                # that is the moment the section can actually carry here.
+                tol   = max(1.0, 0.001 * abs(Pu_kN))
+                mask  = np.abs(pP - Pu_kN) <= tol
+                return float(np.max(pM[mask])) if mask.any() else float(pM[i])
+            t = (Pu_kN - pP[i]) / dP
+            t = max(0.0, min(1.0, t))
             return float(pM[i] + t * (pM[i + 1] - pM[i]))
 
-    # Fall back: return max moment on diagram (conservative)
+    # Fall back: return max moment on diagram
     return float(np.max(pM))
 
 

@@ -6,9 +6,16 @@ Run with:  streamlit run app.py
 """
 
 import math
+import io
 import streamlit as st
 import plotly.graph_objects as go
 import numpy as np
+
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from reportlab.lib import colors
 
 from core.materials import (
     CONCRETE_PRESETS, REBAR_GRADES, concrete_modulus, beta1
@@ -51,6 +58,24 @@ st.warning(
 st.divider()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# LOAD EXAMPLE — session_state pre-fill (must run before sidebar widgets)
+# ─────────────────────────────────────────────────────────────────────────────
+
+if st.session_state.get("_load_ex"):
+    st.session_state["_load_ex"] = False
+    st.session_state["inp_shape"]  = "Rectangular"
+    st.session_state["inp_b"]      = 400
+    st.session_state["inp_h"]      = 500
+    st.session_state["inp_fc"]     = "28 MPa (4000 psi)"
+    st.session_state["inp_fy"]     = "Grade 60 — 414 MPa"
+    st.session_state["inp_bar"]    = "#7"
+    st.session_state["inp_n_bars"] = 8
+    st.session_state["inp_cover"]  = 40
+    st.session_state["inp_Pu"]     = 1500.0
+    st.session_state["inp_Mux"]    = 150.0
+    st.session_state["inp_Muy"]    = 80.0
+
+# ─────────────────────────────────────────────────────────────────────────────
 # SIDEBAR — INPUTS
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -59,42 +84,45 @@ with st.sidebar:
 
     # ── Section Shape ─────────────────────────────────────────────────────────
     st.subheader("1. Section Shape")
-    shape = st.radio("Column shape", ["Rectangular", "Circular"], horizontal=True)
+    shape = st.radio("Column shape", ["Rectangular", "Circular"],
+                     horizontal=True, key="inp_shape")
     spiral = (shape == "Circular")
 
     if shape == "Rectangular":
         col1, col2 = st.columns(2)
-        b_mm = col1.number_input("Width b (mm)", 200, 2000, 400, step=25)
-        h_mm = col2.number_input("Depth h (mm)", 200, 2000, 500, step=25)
+        b_mm = col1.number_input("Width b (mm)", 200, 2000, 400, step=25, key="inp_b")
+        h_mm = col2.number_input("Depth h (mm)", 200, 2000, 500, step=25, key="inp_h")
         D_mm = None
     else:
-        D_mm = st.number_input("Diameter D (mm)", 300, 3000, 500, step=25)
+        D_mm = st.number_input("Diameter D (mm)", 300, 3000, 500, step=25, key="inp_D")
         b_mm = h_mm = D_mm
 
     # ── Materials ─────────────────────────────────────────────────────────────
     st.subheader("2. Materials")
-    fc_label = st.selectbox("Concrete f'c", list(CONCRETE_PRESETS.keys()), index=1)
+    fc_label = st.selectbox("Concrete f'c", list(CONCRETE_PRESETS.keys()), index=1,
+                            key="inp_fc")
     fc_mpa   = CONCRETE_PRESETS[fc_label]
 
-    fy_label = st.selectbox("Rebar grade fy", list(REBAR_GRADES.keys()), index=1)
+    fy_label = st.selectbox("Rebar grade fy", list(REBAR_GRADES.keys()), index=1,
+                            key="inp_fy")
     fy_mpa   = REBAR_GRADES[fy_label]
 
     # ── Reinforcement ─────────────────────────────────────────────────────────
     st.subheader("3. Reinforcement")
     bar_sizes   = ["#3","#4","#5","#6","#7","#8","#9","#10","#11"]
-    bar_label   = st.selectbox("Bar size", bar_sizes, index=4)   # default #7
+    bar_label   = st.selectbox("Bar size", bar_sizes, index=4, key="inp_bar")
     bar_area_mm2= rebar_area(bar_label)
     st.caption(f"Bar area = {bar_area_mm2:.0f} mm²")
 
-    n_bars  = st.number_input("Total number of bars", 4, 64, 8, step=2)
-    cover   = st.number_input("Clear cover (mm)", 25, 75, 40, step=5)
+    n_bars  = st.number_input("Total number of bars", 4, 64, 8, step=2, key="inp_n_bars")
+    cover   = st.number_input("Clear cover (mm)", 25, 75, 40, step=5, key="inp_cover")
 
     # ── Applied Loads ─────────────────────────────────────────────────────────
     st.subheader("4. Factored Loads")
     st.caption("User must calculate load combinations externally (ASCE 7 / local code).")
-    Pu  = st.number_input("Pu — axial load (kN)", 0.0, 100_000.0, 1500.0, step=50.0)
-    Mux = st.number_input("Mux — moment x-axis (kN·m)", 0.0, 10_000.0, 150.0, step=10.0)
-    Muy = st.number_input("Muy — moment y-axis (kN·m)", 0.0, 10_000.0, 0.0, step=10.0)
+    Pu  = st.number_input("Pu — axial load (kN)", 0.0, 100_000.0, 1500.0, step=50.0, key="inp_Pu")
+    Mux = st.number_input("Mux — moment x-axis (kN·m)", 0.0, 10_000.0, 150.0, step=10.0, key="inp_Mux")
+    Muy = st.number_input("Muy — moment y-axis (kN·m)", 0.0, 10_000.0, 0.0, step=10.0, key="inp_Muy")
 
     # ── Slenderness ───────────────────────────────────────────────────────────
     st.subheader("5. Slenderness (optional)")
@@ -106,6 +134,11 @@ with st.sidebar:
         betadns = st.slider("βdns — sustained load ratio", 0.0, 1.0, 0.6, step=0.1)
     else:
         K_eff = 1.0; L_col = 4.0; betadns = 0.6
+
+    st.divider()
+    if st.button("📋 Load Example", use_container_width=True):
+        st.session_state["_load_ex"] = True
+        st.rerun()
 
     run = st.button("▶  Run Analysis", type="primary", use_container_width=True)
 
@@ -178,10 +211,11 @@ def _build_pm_plot(diagram, Pu_kN, Mu_kNm, uc_result, status, colour):
 
 
 def _show_summary(shape, dim_label, fc_mpa, fy_mpa, bar_label,
-                  n_bars, props, Pu, Mux, Muy, Mux_design,
+                  n_bars, props, Pu, Mux, Muy, Mux_design, Muy_design,
                   Mu_min_x, e_min_mm, Mu_resultant,
                   UC, uc_result, diagram, rho_check,
-                  mag_result, use_slender, K_eff, L_col):
+                  mag_result, use_slender, K_eff, L_col,
+                  biaxial_result=None):
 
     st.markdown("**Section**")
     st.write(f"Shape: {shape}")
@@ -215,8 +249,20 @@ def _show_summary(shape, dim_label, fc_mpa, fy_mpa, bar_label,
     if Muy > 0:
         st.divider()
         st.markdown("**Biaxial**")
-        st.write(f"Mu_resultant = {Mu_resultant:.1f} kN·m")
-        st.caption("SRSS method — conservative preliminary estimate")
+        st.write(f"Mux (design) = {Mux_design:.1f} kN·m")
+        st.write(f"Muy (design) = {Muy_design:.1f} kN·m")
+        st.write(f"Mu_resultant (SRSS) = {Mu_resultant:.1f} kN·m")
+        if biaxial_result is not None and shape == "Rectangular":
+            bx_uc    = biaxial_result["UC_biax"]
+            uni_uc   = uc_result["UC"]
+            governs  = "Bresler" if bx_uc >= uni_uc else "SRSS"
+            st.write(f"φMnx at Pu = {biaxial_result['phiMnx']:.1f} kN·m")
+            st.write(f"φMny at Pu = {biaxial_result['phiMny']:.1f} kN·m")
+            st.write(f"Biaxial UC = {bx_uc:.3f}  ({biaxial_result['method']})")
+            st.write(f"Uniaxial UC = {uni_uc:.3f}  (SRSS)")
+            st.write(f"**Governing UC = {UC:.3f}** ({governs} governs)")
+        else:
+            st.caption("SRSS method — circular column, exact")
 
     st.divider()
     st.markdown("**Capacities**")
@@ -224,74 +270,113 @@ def _show_summary(shape, dim_label, fc_mpa, fy_mpa, bar_label,
     st.write(f"φMn_max = {diagram['phiMn_max_kNm']:.1f} kN·m")
     st.write(f"φPn at demand = {uc_result['P_cap_kN']:.0f} kN")
     st.write(f"φMn at demand = {uc_result['M_cap_kNm']:.1f} kN·m")
-    st.write(f"**UC = {UC:.3f}**")
+    st.write(f"**Governing UC = {UC:.3f}**")
 
 
 def _build_report(shape, dim_label, fc_mpa, fy_mpa, bar_label, n_bars,
-                  props, Pu, Mux, Muy, Mux_design, Mu_resultant,
+                  props, Pu, Mux, Muy, Mux_design, Muy_design, Mu_resultant,
                   UC, status, diagram, rho_check, mag_result, use_slender,
-                  K_eff, L_col, e_min_mm, Mu_min_x):
-    sep = "=" * 64
-    lines = [
-        sep,
-        "  RC COLUMN DESIGN REPORT",
-        "  ACI 318-19 — Preliminary Design Tool",
-        "  FOR PRELIMINARY USE ONLY. Verify with licensed engineer.",
-        sep,
-        "",
-        "  SECTION",
-        f"    Shape       : {shape}",
-        f"    Dimensions  : {dim_label}",
-        f"    f'c         : {fc_mpa} MPa",
-        f"    fy          : {fy_mpa} MPa",
-        f"    Bars        : {n_bars} × {bar_label}",
-        f"    Ast         : {props['Ast_mm2']:.0f} mm²",
-        f"    rho_g       : {props['rho']*100:.2f}%",
-        "",
-        "  REINFORCEMENT CHECK  (ACI 10.6.1.1)",
-    ]
+                  K_eff, L_col, e_min_mm, Mu_min_x,
+                  biaxial_result=None):
+    """Generate a PDF design report and return bytes."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=20*mm, rightMargin=20*mm,
+        topMargin=20*mm, bottomMargin=20*mm,
+    )
+
+    styles = getSampleStyleSheet()
+    title_style  = ParagraphStyle("title",  parent=styles["Title"],
+                                  fontSize=16, spaceAfter=4)
+    h2_style     = ParagraphStyle("h2",     parent=styles["Heading2"],
+                                  fontSize=11, spaceBefore=8, spaceAfter=2)
+    body_style   = ParagraphStyle("body",   parent=styles["Normal"],
+                                  fontSize=9,  spaceAfter=2, leading=13)
+    warn_style   = ParagraphStyle("warn",   parent=styles["Normal"],
+                                  fontSize=8,  textColor=colors.red,
+                                  spaceAfter=4)
+
+    story = []
+
+    story.append(Paragraph("RC Column Design Report", title_style))
+    story.append(Paragraph("ACI 318-19 — Preliminary Design Tool", styles["Normal"]))
+    story.append(Spacer(1, 4*mm))
+    story.append(Paragraph(
+        "FOR PRELIMINARY USE ONLY. Results must be verified by a licensed structural engineer.",
+        warn_style))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.black))
+    story.append(Spacer(1, 3*mm))
+
+    # Section
+    story.append(Paragraph("Section", h2_style))
+    story.append(Paragraph(f"Shape: {shape}", body_style))
+    story.append(Paragraph(f"Dimensions: {dim_label}", body_style))
+    story.append(Paragraph(f"f'c = {fc_mpa} MPa", body_style))
+    story.append(Paragraph(f"fy = {fy_mpa} MPa", body_style))
+    story.append(Paragraph(f"Bars: {n_bars} × {bar_label}", body_style))
+    story.append(Paragraph(f"Ast = {props['Ast_mm2']:.0f} mm²", body_style))
+    story.append(Paragraph(f"ρg = {props['rho']*100:.2f}%", body_style))
+
+    # Reinforcement check
+    story.append(Paragraph("Reinforcement Check (ACI §10.6.1.1)", h2_style))
     for note in rho_check["notes"]:
-        lines.append(f"    {'OK' if rho_check['ok'] else 'WARN'}: {note}")
+        tag = "OK" if rho_check["ok"] else "WARN"
+        story.append(Paragraph(f"{tag}: {note}", body_style))
 
-    lines += [
-        "",
-        "  APPLIED LOADS",
-        f"    Pu          : {Pu:.1f} kN",
-        f"    Mux         : {Mux:.1f} kN·m",
-        f"    Muy         : {Muy:.1f} kN·m",
-        f"    e_min       : {e_min_mm:.1f} mm  (ACI 6.6.4.5.4)",
-        f"    Mu_min      : {Mu_min_x:.1f} kN·m",
-    ]
+    # Applied loads
+    story.append(Paragraph("Applied Loads", h2_style))
+    story.append(Paragraph(f"Pu = {Pu:.1f} kN", body_style))
+    story.append(Paragraph(f"Mux = {Mux:.1f} kN·m", body_style))
+    story.append(Paragraph(f"Muy = {Muy:.1f} kN·m", body_style))
+    story.append(Paragraph(f"e_min = {e_min_mm:.1f} mm  (ACI §6.6.4.5.4)", body_style))
+    story.append(Paragraph(f"Mu_min = {Mu_min_x:.1f} kN·m", body_style))
 
+    # Slenderness
     if use_slender and mag_result:
-        lines += [
-            "",
-            "  SLENDERNESS  (ACI 6.6.4.5, non-sway, simplified)",
-            f"    KL          : {K_eff} x {L_col} = {K_eff*L_col:.2f} m",
-            f"    delta_ns    : {mag_result['delta_ns']:.3f}",
-            f"    Cm          : {mag_result['Cm']:.3f}",
-            f"    Pc          : {mag_result['Pc_kN']:.1f} kN",
-            f"    Mc          : {mag_result['Mc_kNm']:.1f} kN·m",
-        ]
+        story.append(Paragraph("Slenderness (ACI §6.6.4.5, non-sway)", h2_style))
+        story.append(Paragraph(
+            f"KL = {K_eff} × {L_col} = {K_eff*L_col:.2f} m", body_style))
+        story.append(Paragraph(f"δns = {mag_result['delta_ns']:.3f}", body_style))
+        story.append(Paragraph(f"Cm = {mag_result['Cm']:.3f}", body_style))
+        story.append(Paragraph(f"Pc = {mag_result['Pc_kN']:.1f} kN", body_style))
+        story.append(Paragraph(f"Mc = {mag_result['Mc_kNm']:.1f} kN·m", body_style))
 
-    lines += [
-        "",
-        "  BIAXIAL",
-        f"    Mu_resultant: {Mu_resultant:.1f} kN·m  (SRSS)",
-        "",
-        "  CAPACITIES",
-        f"    phiPn_max   : {diagram['phiPn_max_kN']:.0f} kN",
-        f"    phiMn_max   : {diagram['phiMn_max_kNm']:.1f} kN·m",
-        "",
-        "  RESULT",
-        f"    UC          : {UC:.4f}",
-        f"    STATUS      : {status}",
-        "",
-        sep,
-        "  Shabir Ahmad | RC Column Design Tool v1.0 | ACI 318-19",
-        sep,
-    ]
-    return "\n".join(lines)
+    # Biaxial
+    story.append(Paragraph("Biaxial Bending", h2_style))
+    story.append(Paragraph(f"Mux (design) = {Mux_design:.1f} kN·m", body_style))
+    story.append(Paragraph(f"Muy (design) = {Muy_design:.1f} kN·m", body_style))
+    story.append(Paragraph(f"Mu_resultant (SRSS) = {Mu_resultant:.1f} kN·m", body_style))
+    if biaxial_result is not None and shape == "Rectangular":
+        bx_uc   = biaxial_result["UC_biax"]
+        story.append(Paragraph(
+            f"φMnx at Pu = {biaxial_result['phiMnx']:.1f} kN·m", body_style))
+        story.append(Paragraph(
+            f"φMny at Pu = {biaxial_result['phiMny']:.1f} kN·m", body_style))
+        story.append(Paragraph(
+            f"Biaxial UC (Bresler) = {bx_uc:.4f}  ({biaxial_result['method']})",
+            body_style))
+
+    # Capacities
+    story.append(Paragraph("Capacities", h2_style))
+    story.append(Paragraph(f"φPn_max = {diagram['phiPn_max_kN']:.0f} kN", body_style))
+    story.append(Paragraph(f"φMn_max = {diagram['phiMn_max_kNm']:.1f} kN·m", body_style))
+
+    # Result
+    story.append(Paragraph("Result", h2_style))
+    story.append(Paragraph(f"UC = {UC:.4f}", body_style))
+    story.append(Paragraph(f"Status: {status}", body_style))
+
+    story.append(Spacer(1, 6*mm))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.black))
+    story.append(Spacer(1, 2*mm))
+    story.append(Paragraph(
+        "Shabir Ahmad | RC Column Design Tool v1.0 | ACI 318-19",
+        ParagraphStyle("footer", parent=styles["Normal"], fontSize=8,
+                       textColor=colors.grey)))
+
+    doc.build(story)
+    return buf.getvalue()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -299,6 +384,21 @@ def _build_report(shape, dim_label, fc_mpa, fy_mpa, bar_label, n_bars,
 # ─────────────────────────────────────────────────────────────────────────────
 
 if run:
+    # ── Cover vs. section-depth sanity check ──────────────────────────────────
+    # If d_first ≥ half-depth, both bar layers collapse toward mid-section,
+    # producing meaningless results.  Catch this before any analysis runs.
+    _db_half      = math.sqrt(bar_area_mm2 / math.pi) * 0.5
+    _d_first_chk  = cover + 10.0 + _db_half   # 10 mm assumed tie diameter
+    _h_ref        = h_mm if shape == "Rectangular" else D_mm
+    if _d_first_chk >= _h_ref / 2.0:
+        st.error(
+            f"**Cover too large for this section.**  "
+            f"cover = {cover} mm, tie = 10 mm, bar radius ≈ {_db_half:.1f} mm  →  "
+            f"d_first = {_d_first_chk:.0f} mm ≥ {_h_ref/2:.0f} mm (half-depth).  "
+            f"Reduce clear cover or increase section depth."
+        )
+        st.stop()
+
     # ── Build rebar layers ────────────────────────────────────────────────────
     if shape == "Rectangular":
         layers_mm = rect_rebar_layers(b_mm, h_mm, n_bars, bar_area_mm2, cover)
@@ -326,21 +426,53 @@ if run:
     Mux_design = max(abs(Mux), Mu_min_x)
 
     # ── Moment magnification (if requested) ───────────────────────────────────
+    # Mux → magnified about x-axis using Ig = b·h³/12  (strong axis, ACI §6.6.4.4)
+    # Muy → magnified about y-axis using Ig = b³·h/12  (weak axis, same KL)
+    # Using the correct Ig per axis fixes the prior bug where both were using
+    # the same strong-axis Ig, which unconservatively underestimated δns for Muy.
     mag_result = None
+    Muy_design = Muy   # default: no magnification
+
     if use_slender:
-        KL_m      = K_eff * L_col
+        KL_m       = K_eff * L_col
+        Ig_x_mm4   = (b_mm * h_mm**3) / 12.0   # x-axis (already in props for rect)
         mag_result = moment_magnification(
-            Pu, Mux_design, KL_m, Ec_mpa, Ig_mm4,
+            Pu, Mux_design, KL_m, Ec_mpa, Ig_x_mm4,
             M1_kNm=None, betadns=betadns
         )
         Mux_design = mag_result["Mc_kNm"]
 
-    # ── Biaxial resultant ─────────────────────────────────────────────────────
-    Mu_resultant = biaxial_moment(Mux_design, Muy, shape=shape.lower())
+        # Magnify Muy about y-axis (ACI §6.6.4.5 — required for biaxial slender)
+        if shape == "Rectangular" and Muy > 0:
+            Ig_y_mm4   = (h_mm * b_mm**3) / 12.0   # weak axis
+            mag_y      = moment_magnification(
+                Pu, Muy, KL_m, Ec_mpa, Ig_y_mm4,
+                M1_kNm=None, betadns=betadns
+            )
+            Muy_design = mag_y["Mc_kNm"]
+
+    # ── Biaxial ───────────────────────────────────────────────────────────────
+    Mu_resultant   = biaxial_moment(Mux_design, Muy_design, shape=shape.lower())
+    biaxial_result = None
+
+    if Muy > 0 and shape == "Rectangular":
+        # Build y-axis P-M diagram (bending about y: compression width = h, depth = b)
+        layers_y   = rect_rebar_layers(h_mm, b_mm, n_bars, bar_area_mm2, cover)
+        diagram_y  = pm_diagram_rect(fc_mpa, fy_mpa, h_mm, b_mm,
+                                     layers_y, spiral=False)
+        biaxial_result = check_biaxial(Pu, Mux_design, Muy_design, diagram, diagram_y)
 
     # ── Utilisation ratio ─────────────────────────────────────────────────────
     uc_result = utilisation_ratio(Pu, Mu_resultant, diagram)
     UC        = uc_result["UC"]
+
+    # ── Governing UC (Bug 7 fix) ──────────────────────────────────────────────
+    # For rectangular biaxial cases, the Bresler Load Contour UC is the proper
+    # biaxial check (ACI R22.4.2).  The uniaxial SRSS check is plotted on the
+    # P-M diagram for visual reference but must not hide a Bresler failure.
+    if biaxial_result is not None:
+        UC = max(UC, biaxial_result["UC_biax"])
+
     status, colour = classify(UC)
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -375,29 +507,29 @@ if run:
         st.subheader("Design Summary")
         _show_summary(
             shape, dim_label, fc_mpa, fy_mpa, bar_label,
-            n_bars, props, Pu, Mux, Muy, Mux_design,
+            n_bars, props, Pu, Mux, Muy, Mux_design, Muy_design,
             Mu_min_x, e_min_mm, Mu_resultant,
             UC, uc_result, diagram, rho_check,
             mag_result, use_slender,
-            K_eff if use_slender else None,
-            L_col if use_slender else None,
+            K_eff, L_col,
+            biaxial_result=biaxial_result,
         )
 
     # ── Downloadable report ────────────────────────────────────────────────────
     st.divider()
-    report_txt = _build_report(
+    report_pdf = _build_report(
         shape, dim_label, fc_mpa, fy_mpa, bar_label, n_bars, props,
-        Pu, Mux, Muy, Mux_design, Mu_resultant, UC, status, diagram,
+        Pu, Mux, Muy, Mux_design, Muy_design, Mu_resultant, UC, status, diagram,
         rho_check, mag_result, use_slender,
-        K_eff if use_slender else None,
-        L_col if use_slender else None,
+        K_eff, L_col,
         e_min_mm, Mu_min_x,
+        biaxial_result=biaxial_result,
     )
     st.download_button(
-        "📄 Download Design Summary (.txt)",
-        data=report_txt,
-        file_name="rc_column_design.txt",
-        mime="text/plain",
+        "📄 Download Design Report (PDF)",
+        data=report_pdf,
+        file_name="rc_column_design.pdf",
+        mime="application/pdf",
         use_container_width=False,
     )
 
@@ -408,4 +540,3 @@ else:
 # ─────────────────────────────────────────────────────────────────────────────
 # HELPER FUNCTIONS
 # ─────────────────────────────────────────────────────────────────────────────
-
